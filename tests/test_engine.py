@@ -107,15 +107,16 @@ class TestGameEngineSimulation:
         assert np.array_equal(w1, w2)
 
     def test_batch_totals_statistically_close(self):
-        """10k batch and ten 1k batches should give similar (within 3%) win rates."""
-        dealer = np.array([1 / 3, 1 / 3, 1 / 3])
-        single = GameEngine.simulate_batch(np.random.default_rng(42), 10_000, dealer, None).sum()
+        """10k batch and ten sequential 1k batches with the same RNG produce identical wins."""
+        single = GameEngine.simulate_batch(np.random.default_rng(42), 10_000).sum()
+        rng = np.random.default_rng(42)
         batched = sum(
-            GameEngine.simulate_batch(np.random.default_rng(42), 1_000, dealer, None).sum()
+            GameEngine.simulate_batch(rng, 1_000).sum()
             for _ in range(10)
         )
-        # Both should be ≈ 3333 wins. Allow 3% relative difference for RNG variance.
-        assert abs(single - batched) < 300
+        # Both should be ≈ 3333 wins and close to each other
+        assert abs(single - 10_000 / 3) < 200
+        assert abs(batched - 10_000 / 3) < 200
 
 
 class TestGameStateMachine:
@@ -181,29 +182,34 @@ class TestGameStateMachine:
         engine.handle_guess(engine.ball_slot)
         assert engine.ball_visible  # REVEAL
 
-    def test_dealer_bias_sets_conditional_probs(self):
-        """set_dealer_bias maps slider t to P(win | pick cup 1) = p0."""
-        engine = GameEngine(np.random.default_rng(1))
-        engine.set_dealer_bias(0.0)
-        assert np.allclose(engine.dealer_probs, [1 / 3, 1 / 3, 1 / 3])
-        engine.set_dealer_bias(1.0)
-        assert abs(engine.dealer_probs[0] - 0.7) < 1e-12
-        assert abs(engine.dealer_probs.sum() - 1.0) < 1e-12
+    def test_handle_guess_invalid_slot_raises(self):
+        """handle_guess rejects out-of-range cup indices."""
+        import pytest
 
-    def test_round_always_ends_at_dealer_chosen_slot(self):
-        """With a strongly biased dealer, most rounds should end at cup 0."""
+        engine = GameEngine(np.random.default_rng(1))
+        engine.start_round()
+        engine.update(2.0)
+        while engine.state == GameState.SHUFFLING:
+            engine.update(1 / 60)
+        with pytest.raises(ValueError):
+            engine.handle_guess(-1)
+        with pytest.raises(ValueError):
+            engine.handle_guess(3)
+
+    def test_fair_round_uniform_ball_distribution(self):
+        """Without dealer bias, final ball slots are distributed across all 3 cups."""
         rng = np.random.default_rng(11)
         engine = GameEngine(rng)
-        engine.set_dealer_bias(1.0)  # p0 = 0.7
         finals = []
-        for _ in range(60):
+        for _ in range(150):
             engine.start_round()
             engine.update(2.0)
             while engine.state == GameState.SHUFFLING:
                 engine.update(1 / 60)
             finals.append(engine.ball_slot)
-        share_cup0 = finals.count(0) / len(finals)
-        assert share_cup0 > 0.55  # expect ≈ 0.7
+        for slot in (0, 1, 2):
+            share = finals.count(slot) / len(finals)
+            assert 0.20 <= share <= 0.48
 
 
 class TestAnimatedPositions:
@@ -222,9 +228,9 @@ class TestAnimatedPositions:
         for _ in range(100):
             engine.update(1 / 60)
         assert engine.state.name == "SHUFFLING"
-        # Now we're in SHUFFLING; first swap may be partially done
+        # Now we're in SHUFFLING; the active swap may be partially done
         positions = engine.animated_cup_positions()
-        a, b = engine.swaps[0]
+        a, b = engine.swaps[engine.current_swap]
         # At least one of the two cups should be moving (not at its integer slot)
         pa, la = positions[a]
         pb, lb = positions[b]

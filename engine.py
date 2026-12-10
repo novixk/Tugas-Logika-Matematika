@@ -10,20 +10,13 @@ There are three SLOTS (screen positions, indices 0, 1, 2) and one ball.
 
 Round flow:  SHOW -> SHUFFLING -> GUESS -> REVEAL
 - SHOW:      the ball is briefly revealed under its starting cup
-- SHUFFLING: the dealer swaps pairs of cups (animated by the UI)
+- SHUFFLING: the cups are swapped in pairs (animated by the UI)
 - GUESS:     the player clicks a cup to guess where the ball is
 - REVEAL:    the ball is revealed and the round is decided
 
-The dealer can be BIASED: dealer_probs[i] is the probability that the ball
-ends the round at slot i (a cheating dealer controls the final placement).
-Therefore:
-
-    P(win | you pick slot i) = dealer_probs[i]
-
-which is the conditional probability displayed on the PLAY screen. A player
-who guesses blindly (uniformly at random) wins sum_i (1/3)·p_i = 1/3 no
-matter how biased the dealer is — bias only helps a player who tracks the
-right cup.
+The game is fair: the ball starts at a uniformly chosen slot (1/3 each) and
+each swap is a permutation of the three slots, so P(win) = 1/3 for any uniform
+random guesser.
 """
 from __future__ import annotations
 
@@ -99,13 +92,8 @@ class GameEngine:
     batch simulator used by the Monte Carlo screen.
     """
 
-    def __init__(self, rng: Generator, dealer_probs: Optional[np.ndarray] = None):
+    def __init__(self, rng: Generator):
         self.rng = rng
-        if dealer_probs is not None:
-            self.dealer_probs = np.asarray(dealer_probs, dtype=float)
-        else:
-            self.dealer_probs = np.array([1 / 3, 1 / 3, 1 / 3])
-        self.dealer_probs = self.dealer_probs / self.dealer_probs.sum()
 
         # Round state
         self.state = GameState.GUESS   # idle; call start_round() to begin
@@ -123,7 +111,7 @@ class GameEngine:
         # Score tally
         self.wins = 0
         self.losses = 0
-        # Per-slot tally for the conditional-probability panel:
+        # Per-slot tally
         self.picks = [0, 0, 0]         # times the player picked slot i
         self.pick_wins = [0, 0, 0]     # times picking slot i won
 
@@ -132,11 +120,8 @@ class GameEngine:
     # ------------------------------------------------------------------ #
     def start_round(self) -> None:
         """Begin a new round (enters SHOW)."""
-        # Pick the ball's FINAL slot from the dealer's distribution, then
-        # choose a starting slot so the animated shuffle really ends there.
-        final_slot = int(self.rng.choice(3, p=self.dealer_probs))
+        self.initial_slot = int(self.rng.integers(0, 3))
         self.swaps = make_shuffle_sequence(self.rng)
-        self.initial_slot = untrack_ball_through_swaps(final_slot, self.swaps)
         self.ball_slot = self.initial_slot
 
         self.current_swap = 0
@@ -169,6 +154,8 @@ class GameEngine:
 
     def handle_guess(self, slot: int) -> None:
         """Record the player's guess for `slot` while in GUESS state."""
+        if not (0 <= slot < 3):
+            raise ValueError(f"Invalid cup slot: {slot}")
         if self.state != GameState.GUESS:
             return
         self.player_guess = slot
@@ -234,18 +221,6 @@ class GameEngine:
         total = self.wins + self.losses
         return self.wins / total if total > 0 else 0.0
 
-    def set_dealer_bias(self, fair_to_biased: float) -> None:
-        """
-        Set the dealer's distribution from a slider value in [0, 1].
-
-        0.0 -> fair  [1/3, 1/3, 1/3]
-        1.0 -> biased [0.7, 0.15, 0.15]  (cup 1 is "heavy")
-        """
-        t = min(max(fair_to_biased, 0.0), 1.0)
-        p0 = 1 / 3 + t * (0.7 - 1 / 3)
-        p_rest = (1.0 - p0) / 2.0
-        self.dealer_probs = np.array([p0, p_rest, p_rest])
-
     # ------------------------------------------------------------------ #
     # Fast headless simulation (vectorized, no animation)
     # ------------------------------------------------------------------ #
@@ -271,17 +246,19 @@ class GameEngine:
     def simulate_batch(
         rng: Generator,
         n_rounds: int,
-        dealer_probs: np.ndarray,
+        dealer_probs: Optional[np.ndarray] = None,
         guesser_probs: Optional[np.ndarray] = None,
     ) -> np.ndarray:
         """
-        Simulate `n_rounds` rounds at once. Returns a boolean array of wins.
+        Simulate `n_rounds` fair or configured rounds at once. Returns a boolean array of wins.
 
-        guesser_probs None -> uniform random guesser (wins exactly 1/3 in
-        expectation against ANY dealer). Otherwise a probability vector over
-        the guesser's cup choice.
+        When probabilities are None, uniform random selection over {0, 1, 2} is used,
+        which wins 1/3 of rounds in expectation.
         """
-        ball = GameEngine._sample_categorical(rng, n_rounds, dealer_probs)
+        if dealer_probs is None:
+            ball = rng.integers(0, 3, size=n_rounds)
+        else:
+            ball = GameEngine._sample_categorical(rng, n_rounds, dealer_probs)
         if guesser_probs is None:
             guess = rng.integers(0, 3, size=n_rounds)
         else:

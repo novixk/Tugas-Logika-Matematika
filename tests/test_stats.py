@@ -42,6 +42,20 @@ class TestBinomialPMF:
         for k in range(11):
             assert abs(binom_pmf(10, k, 0.5) - binom_pmf(10, 10 - k, 0.5)) < 1e-15
 
+    def test_large_n_pmf_no_overflow(self):
+        """Large n (up to UI limit 10,000) does not raise OverflowError."""
+        val = binom_pmf(10_000, 3333, 1 / 3)
+        assert val > 0.0
+        s = binomial_stats(10_000, 1 / 3)
+        assert abs(sum(s["pmf"]) - 1.0) < 1e-9
+        assert abs(s["cdf"][-1] - 1.0) < 1e-9
+
+    def test_edge_case_p_zero_and_one(self):
+        assert binom_pmf(5, 0, 0.0) == 1.0
+        assert binom_pmf(5, 2, 0.0) == 0.0
+        assert binom_pmf(5, 5, 1.0) == 1.0
+        assert binom_pmf(5, 4, 1.0) == 0.0
+
 
 class TestBinomialCDF:
     def test_cdf_monotonic(self):
@@ -101,6 +115,14 @@ class TestNormalCDF:
         assert abs(normal_cdf(1, 0, 1) - normal_cdf(-1, 0, 1) - 0.6827) < 0.001
         assert abs(normal_cdf(2, 0, 1) - normal_cdf(-2, 0, 1) - 0.9545) < 0.001
         assert abs(normal_cdf(3, 0, 1) - normal_cdf(-3, 0, 1) - 0.9973) < 0.001
+
+    def test_invalid_sigma_raises(self):
+        import pytest
+
+        with pytest.raises(ValueError):
+            normal_pdf(0.0, 0.0, 0.0)
+        with pytest.raises(ValueError):
+            normal_cdf(0.0, 0.0, -1.0)
 
 
 class TestBinomialStats:

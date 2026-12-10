@@ -53,6 +53,15 @@ def create_chart_area(
     )
 
 
+def _format_tick(value: float, is_y: bool = False) -> str:
+    """Format an axis tick value without scientific notation surprises."""
+    if abs(value - round(value)) < 1e-9:
+        return str(int(round(value)))
+    if is_y:
+        return f"{value:.3f}"
+    return f"{value:.2f}".rstrip("0").rstrip(".")
+
+
 def draw_axes(
     surface: pygame.Surface,
     area: ChartArea,
@@ -70,14 +79,12 @@ def draw_axes(
     for y_tick in y_ticks:
         if area.y_min <= y_tick <= area.y_max:
             _, sy = area.data_to_screen(area.x_min, y_tick)
-            color = color_grid
-            pygame.draw.line(surface, color, (plot.left, sy), (plot.right, sy), 1)
+            pygame.draw.line(surface, color_grid, (plot.left, sy), (plot.right, sy), 1)
 
     for x_tick in x_ticks:
         if area.x_min <= x_tick <= area.x_max:
             sx, _ = area.data_to_screen(x_tick, area.y_min)
-            color = color_grid
-            pygame.draw.line(surface, color, (sx, plot.top), (sx, plot.bottom), 1)
+            pygame.draw.line(surface, color_grid, (sx, plot.top), (sx, plot.bottom), 1)
 
     # Draw axes
     pygame.draw.line(surface, color_axis, (plot.left, plot.bottom), (plot.right, plot.bottom), 2)
@@ -87,16 +94,44 @@ def draw_axes(
     for x_tick in x_ticks:
         if area.x_min <= x_tick <= area.x_max:
             sx, _ = area.data_to_screen(x_tick, area.y_min)
-            label = font.render(f"{x_tick:.1g}", True, color_text)
+            label = font.render(_format_tick(x_tick, is_y=False), True, color_text)
             label_rect = label.get_rect(midtop=(sx, plot.bottom + 4))
             surface.blit(label, label_rect)
 
     for y_tick in y_ticks:
         if area.y_min <= y_tick <= area.y_max:
             _, sy = area.data_to_screen(area.x_min, y_tick)
-            label = font.render(f"{y_tick:.3f}", True, color_text)
+            label = font.render(_format_tick(y_tick, is_y=True), True, color_text)
             label_rect = label.get_rect(midright=(plot.left - 4, sy))
             surface.blit(label, label_rect)
+
+
+def draw_dashed_line(
+    surface: pygame.Surface,
+    color: tuple,
+    start_pos: tuple[int, int],
+    end_pos: tuple[int, int],
+    width: int = 2,
+    dash_length: int = 8,
+    gap_length: int = 6,
+) -> None:
+    """Draw a dashed line segment between two screen points."""
+    x1, y1 = start_pos
+    x2, y2 = end_pos
+    dx = x2 - x1
+    dy = y2 - y1
+    dist = (dx * dx + dy * dy) ** 0.5
+    if dist == 0:
+        return
+    ux, uy = dx / dist, dy / dist
+    pos = 0.0
+    step = dash_length + gap_length
+    while pos < dist:
+        seg_end = min(pos + dash_length, dist)
+        p_start = (int(x1 + ux * pos), int(y1 + uy * pos))
+        p_end = (int(x1 + ux * seg_end), int(y1 + uy * seg_end))
+        pygame.draw.line(surface, color, p_start, p_end, width)
+        pos += step
 
 
 def draw_line_chart(
@@ -107,12 +142,8 @@ def draw_line_chart(
     color: tuple,
     width: int = 2
 ) -> None:
-    """Draw a polyline connecting data points."""
-    if len(xs) < 2:
-        return
-
-    points = [area.data_to_screen(x, y) for x, y in zip(xs, ys)]
-    pygame.draw.polygon(surface, color, points, width)
+    """Draw an open polyline connecting data points."""
+    draw_polyline(surface, area, xs, ys, color, width)
 
 
 def draw_polyline(
@@ -155,23 +186,23 @@ def draw_bar_chart(
     if not heights:
         return
 
+    x_span = area.x_max - area.x_min
+    bar_width_px = (bar_width_data / x_span) * area.plot_rect.width if x_span > 0 else area.plot_rect.width
+    bar_width_int = max(1, int(round(bar_width_px)))
+    radius = 4 if bar_width_int >= 8 else 0
+
     for x, h in zip(xs, heights):
-        # Convert to screen coordinates
         sx, sy_base = area.data_to_screen(x, 0)
         _, sy_top = area.data_to_screen(x, h)
 
-        bar_width_px = (bar_width_data / (area.x_max - area.x_min)) * area.plot_rect.width
-        x_left = sx - bar_width_px / 2
-        x_right = sx + bar_width_px / 2
-
-        # Draw bar fill
+        x_left = int(round(sx - bar_width_int / 2))
         if sy_top < sy_base:  # bar goes up from baseline
-            rect = pygame.Rect(int(x_left), int(sy_top), int(bar_width_px), int(sy_base - sy_top))
-            pygame.draw.rect(surface, color, rect, 0, border_radius=4)
+            rect = pygame.Rect(x_left, int(sy_top), bar_width_int, int(sy_base - sy_top))
+            pygame.draw.rect(surface, color, rect, 0, border_radius=radius)
 
-            # Draw highlight (simplified)
-            highlight_color = tuple(min(255, c + 30) for c in color)
-            pygame.draw.rect(surface, highlight_color, rect, 1, border_radius=4)
+            if bar_width_int >= 4:
+                highlight_color = tuple(min(255, c + 30) for c in color)
+                pygame.draw.rect(surface, highlight_color, rect, 1, border_radius=radius)
 
 
 def draw_histogram(
@@ -182,20 +213,22 @@ def draw_histogram(
     y_max: float,
     color: tuple
 ) -> None:
-    """Draw a histogram where heights are frequencies (density)."""
-    bar_width = (area.x_max - area.x_min) / max(len(bin_centers) * 2, 1)
+    """Draw a histogram where heights are frequencies in data units."""
+    if not bin_centers:
+        return
+    bar_width_data = (area.x_max - area.x_min) / max(len(bin_centers), 1) * 0.8
+    x_span = area.x_max - area.x_min
+    bar_width_px = max(1, int(round((bar_width_data / x_span) * area.plot_rect.width))) if x_span > 0 else 4
 
     for x, f in zip(bin_centers, frequencies):
         if f <= 0:
             continue
-        # Scale height
-        h = f / y_max * area.plot_rect.height if y_max > 0 else 0
-        sx, _ = area.data_to_screen(x, 0)
-        _, sy_top = area.data_to_screen(x, h)
-
-        x_left = sx - bar_width / 2
-        rect = pygame.Rect(int(x_left), int(sy_top), int(bar_width), int(area.plot_rect.height - sy_top))
-        pygame.draw.rect(surface, color, rect, 0, border_radius=2)
+        sx, sy_base = area.data_to_screen(x, 0)
+        _, sy_top = area.data_to_screen(x, f)
+        if sy_top < sy_base:
+            x_left = int(round(sx - bar_width_px / 2))
+            rect = pygame.Rect(x_left, int(sy_top), bar_width_px, int(sy_base - sy_top))
+            pygame.draw.rect(surface, color, rect, 0, border_radius=2 if bar_width_px >= 6 else 0)
 
 
 def draw_progress_bar(
@@ -207,16 +240,15 @@ def draw_progress_bar(
     color_border: tuple = (100, 100, 100)
 ) -> None:
     """Draw a horizontal progress bar."""
-    # Background
+    clamped = max(0.0, min(1.0, progress))
     bg_rect = rect.inflate(-2, -2)
     pygame.draw.rect(surface, color_bg, bg_rect, 0, border_radius=4)
 
-    # Fill
-    fill_width = int(bg_rect.width * progress)
-    fill_rect = pygame.Rect(bg_rect.topleft, (fill_width, bg_rect.height))
-    pygame.draw.rect(surface, color_fill, fill_rect, 0, border_radius=4)
+    fill_width = int(bg_rect.width * clamped)
+    if fill_width > 0:
+        fill_rect = pygame.Rect(bg_rect.topleft, (fill_width, bg_rect.height))
+        pygame.draw.rect(surface, color_fill, fill_rect, 0, border_radius=4)
 
-    # Border
     pygame.draw.rect(surface, color_border, rect, 2, border_radius=6)
 
 
@@ -229,12 +261,14 @@ def draw_vertical_progress_bar(
     color_border: tuple = (100, 100, 100)
 ) -> None:
     """Draw a vertical progress bar (fills upward)."""
+    clamped = max(0.0, min(1.0, progress))
     bg_rect = rect.inflate(-2, -2)
     pygame.draw.rect(surface, color_bg, bg_rect, 0, border_radius=4)
 
-    fill_height = int(bg_rect.height * progress)
-    fill_rect = pygame.Rect(bg_rect.topleft, (bg_rect.width, fill_height))
-    pygame.draw.rect(surface, color_fill, fill_rect, 0, border_radius=4)
+    fill_height = int(bg_rect.height * clamped)
+    if fill_height > 0:
+        fill_rect = pygame.Rect(bg_rect.left, bg_rect.bottom - fill_height, bg_rect.width, fill_height)
+        pygame.draw.rect(surface, color_fill, fill_rect, 0, border_radius=4)
 
     pygame.draw.rect(surface, color_border, rect, 2, border_radius=6)
 
@@ -363,18 +397,19 @@ def draw_slider(
     color_thumb: tuple = (37, 125, 224)
 ) -> None:
     """Draw a horizontal slider with draggable thumb."""
+    clamped = max(0.0, min(1.0, value))
     # Track
-    track_rect = pygame.Rect(rect.left, rect.centery - rect.width // 2, rect.width, 4)
+    track_rect = pygame.Rect(rect.left, rect.centery - 2, rect.width, 4)
     pygame.draw.rect(surface, color_track, track_rect)
 
     # Fill (filled portion)
-    fill_width = int(rect.width * value)
+    fill_width = int(rect.width * clamped)
     fill_rect = pygame.Rect(rect.left, rect.centery - 2, fill_width, 4)
     pygame.draw.rect(surface, color_fill, fill_rect)
 
     # Thumb
-    thumb_x = rect.left + int(rect.width * value)
-    thumb_rect = pygame.Rect(thumb_x - thumb_size // 2, rect.top - thumb_size // 2 + 2, thumb_size, thumb_size)
+    thumb_x = rect.left + int(rect.width * clamped)
+    thumb_rect = pygame.Rect(thumb_x - thumb_size // 2, rect.centery - thumb_size // 2, thumb_size, thumb_size)
     pygame.draw.rect(surface, color_thumb, thumb_rect, 0, border_radius=6)
     pygame.draw.rect(surface, (100, 100, 100), thumb_rect, 2, border_radius=6)
 
@@ -390,12 +425,11 @@ def draw_number_label(
 ) -> None:
     """Draw a number/percentage label with optional background."""
     rendered = font.render(text, True, color)
+    label_rect = rendered.get_rect(**{anchor: pos})
 
     if bg_color:
-        bg_rect = rendered.get_rect()**{**{'topleft': pos}, **{anchor: pos}}[anchor]
-        bg_surface = pygame.Surface(bg_rect.size, pygame.SRCALPHA)
+        bg_surface = pygame.Surface(label_rect.size, pygame.SRCALPHA)
         bg_surface.fill(bg_color + (180,))  # semi-transparent
-        surface.blit(bg_surface, bg_rect.topleft)
+        surface.blit(bg_surface, label_rect.topleft)
 
-    label_rect = rendered.get_rect(**{anchor: pos})
     surface.blit(rendered, label_rect)

@@ -75,16 +75,31 @@ class Slider:
         self.color_fill = color_fill
         self.thumb_size = thumb_size
         self.dragging = False
+        self._font = pygame.font.SysFont(None, 14)
+
+    def _ratio(self) -> float:
+        span = self.max_val - self.min_val
+        if span <= 0:
+            return 0.0
+        return max(0.0, min(1.0, (self.value - self.min_val) / span))
+
+    def _update_from_mouse_x(self, mouse_x: int) -> None:
+        if self.rect.width <= 0:
+            return
+        relative_x = mouse_x - self.rect.left
+        clamped_x = max(0, min(self.rect.width, relative_x))
+        new_val = self.min_val + (clamped_x / self.rect.width) * (self.max_val - self.min_val)
+        self.value = max(self.min_val, min(self.max_val, new_val))
 
     def handle_event(self, event: pygame.event.Event) -> None:
         """Handle mouse events for dragging."""
         if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            # Check if clicked on thumb
-            thumb_x = self.rect.left + int((self.value - self.min_val) / (self.max_val - self.min_val) * self.rect.width)
-            thumb_rect = pygame.Rect(thumb_x - self.thumb_size // 2, self.rect.top - 5,
-                                     self.thumb_size, self.rect.height + 10)
-            if thumb_rect.collidepoint(event.pos):
+            hit_rect = self.rect.inflate(self.thumb_size, 10)
+            if hit_rect.collidepoint(event.pos):
                 self.dragging = True
+                self._update_from_mouse_x(event.pos[0])
+                if self.callback:
+                    self.callback(self.value)
 
         elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
             if self.dragging:
@@ -93,39 +108,41 @@ class Slider:
                     self.callback(self.value)
 
         elif event.type == pygame.MOUSEMOTION and self.dragging:
-            # Update value based on mouse x position
-            relative_x = event.pos[0] - self.rect.left
-            clamped_x = max(0, min(self.rect.width, relative_x))
-            new_val = self.min_val + (clamped_x / self.rect.width) * (self.max_val - self.min_val)
-            self.value = max(self.min_val, min(self.max_val, new_val))
+            self._update_from_mouse_x(event.pos[0])
+            if self.callback:
+                self.callback(self.value)
 
     def draw(self, surface: pygame.Surface) -> None:
+        ratio = self._ratio()
+
         # Track
-        track_rect = pygame.Rect(self.rect.left, self.rect.centery - self.rect.width // 2,
-                               self.rect.width, 4)
+        track_rect = pygame.Rect(self.rect.left, self.rect.centery - 2, self.rect.width, 4)
         pygame.draw.rect(surface, self.color_track, track_rect)
 
         # Fill
-        fill_width = int((self.value - self.min_val) / (self.max_val - self.min_val) * self.rect.width)
+        fill_width = int(ratio * self.rect.width)
         fill_rect = pygame.Rect(self.rect.left, self.rect.centery - 2, fill_width, 4)
         pygame.draw.rect(surface, self.color_fill, fill_rect)
 
         # Thumb
-        thumb_x = self.rect.left + int((self.value - self.min_val) / (self.max_val - self.min_val) * self.rect.width)
-        thumb_rect = pygame.Rect(thumb_x - self.thumb_size // 2, self.rect.top - 5,
-                                 self.thumb_size, self.rect.height + 10)
+        thumb_x = self.rect.left + fill_width
+        thumb_rect = pygame.Rect(
+            thumb_x - self.thumb_size // 2,
+            self.rect.centery - self.thumb_size // 2,
+            self.thumb_size,
+            self.thumb_size,
+        )
         pygame.draw.rect(surface, self.color_fill, thumb_rect, 0, border_radius=6)
         pygame.draw.rect(surface, (100, 100, 100), thumb_rect, 2, border_radius=6)
 
         # Value label
-        if self.callback is not None or True:  # always show value
-            label = self.font.render(f"{self.value:.2f}", True, (25, 25, 25))
-            label_rect = label.get_rect(midtop=(thumb_x, self.rect.bottom + 4))
-            surface.blit(label, label_rect)
+        label = self._font.render(f"{self.value:.2f}", True, (25, 25, 25))
+        label_rect = label.get_rect(midtop=(thumb_x, self.rect.bottom + 4))
+        surface.blit(label, label_rect)
 
     @property
     def font(self) -> pygame.font.Font:
-        return pygame.font.SysFont(None, 14)
+        return self._font
 
 
 class TextInput:
@@ -173,6 +190,14 @@ class TextInput:
             elif event.key == pygame.K_RETURN:
                 if self.callback:
                     self.callback(self.text)
+            elif event.key == pygame.K_LEFT:
+                self.cursor_pos = max(0, self.cursor_pos - 1)
+            elif event.key == pygame.K_RIGHT:
+                self.cursor_pos = min(len(self.text), self.cursor_pos + 1)
+            elif event.key == pygame.K_HOME:
+                self.cursor_pos = 0
+            elif event.key == pygame.K_END:
+                self.cursor_pos = len(self.text)
             elif event.key == pygame.K_TAB:
                 pass  # ignore
             elif event.unicode.isprintable() and len(self.text) < self.max_length:
@@ -187,24 +212,25 @@ class TextInput:
         bg_color = (255, 255, 200) if self.active else self.color_bg
 
         # Background
-        pygame.draw.rect(surface, bg_color, self.rect)
+        pygame.draw.rect(surface, bg_color, self.rect, 0, border_radius=4)
         pygame.draw.rect(surface, self.color_border, self.rect, 2, border_radius=4)
 
         # Text
         display_text = self.text if self.text else self.placeholder
         text_color = self.color_text if self.text else (150, 150, 150)
 
-        text = self.font.render(display_text, True, text_color)
-        text_rect = text.get_rect(midleft=(self.rect.left + 6, self.rect.centery - text.get_height() // 2))
-        surface.blit(text, text_rect)
+        text_surf = self.font.render(display_text, True, text_color)
+        text_rect = text_surf.get_rect(midleft=(self.rect.left + 6, self.rect.centery))
+        surface.blit(text_surf, text_rect)
 
         # Cursor
         if self.active and len(self.text) < self.max_length:
-            cursor_x = text_rect.right + 2
-            cursor_y = text_rect.top
-            cursor_height = text.get_height()
+            cursor_offset = self.font.size(self.text[:self.cursor_pos])[0]
+            cursor_x = self.rect.left + 6 + cursor_offset + 1
+            cursor_height = max(text_surf.get_height(), self.font.get_height())
+            cursor_y = self.rect.centery - cursor_height // 2
             pygame.draw.line(surface, self.color_text, (cursor_x, cursor_y),
-                            (cursor_x, cursor_y + cursor_height))
+                             (cursor_x, cursor_y + cursor_height))
 
     def set_text(self, text: str) -> None:
         """Set the text content."""
@@ -364,20 +390,17 @@ class ProgressBar:
         self.font = font
 
     def draw(self, surface: pygame.Surface, progress: float, label: str = "") -> None:
-        # Background
-        bg_rect = pygame.Rect(self.rect.left, self.rect.centery - self.rect.width // 2,
-                              self.rect.width, 4)
-        pygame.draw.rect(surface, self.color_bg, bg_rect)
+        clamped = max(0.0, min(1.0, progress))
+        bg_rect = self.rect.inflate(-2, -2)
+        pygame.draw.rect(surface, self.color_bg, bg_rect, 0, border_radius=4)
 
-        # Fill
-        fill_width = int(bg_rect.width * progress)
-        fill_rect = pygame.Rect(self.rect.left, self.rect.centery - 2, fill_width, 4)
-        pygame.draw.rect(surface, self.color_fill, fill_rect)
+        fill_width = int(bg_rect.width * clamped)
+        if fill_width > 0:
+            fill_rect = pygame.Rect(bg_rect.topleft, (fill_width, bg_rect.height))
+            pygame.draw.rect(surface, self.color_fill, fill_rect, 0, border_radius=4)
 
-        # Border
         pygame.draw.rect(surface, self.color_border, self.rect, 2, border_radius=6)
 
-        # Label
         if self.show_label and label:
             text = self.font.render(label, True, (25, 25, 25))
             text_rect = text.get_rect(center=self.rect.center)
@@ -386,6 +409,12 @@ class ProgressBar:
 
 class Label:
     """A simple text label."""
+
+    _VALID_ANCHORS = {
+        "topleft", "midtop", "topright",
+        "midleft", "center", "midright",
+        "bottomleft", "midbottom", "bottomright",
+    }
 
     def __init__(self, text: str, pos: Tuple[int, int], font: pygame.font.Font,
                  color: Tuple[int, int, int] = (25, 25, 25), anchor: str = "topleft"):
@@ -400,30 +429,9 @@ class Label:
 
     def draw(self, surface: pygame.Surface) -> None:
         rendered = self.font.render(self.text, True, self.color)
-
-        anchors = {
-            "topleft": lambda r, p: r.topleft,
-            "midtop": lambda r, p: r.midtop,
-            "topright": lambda r, p: r.topright,
-            "center": lambda r, p: r.center,
-            "bottomleft": lambda r, p: r.bottomleft,
-            "midbottom": lambda r, p: r.midbottom,
-            "bottomright": lambda r, p: r.bottomright,
-            "topcenter": lambda r, p: (r.x, r.y, r.w, r.h),
-        }
-
-        if self.anchor in anchors:
-            if self.anchor == "topcenter":
-                rect = rendered.get_rect()
-                rect.topleft = (self.pos[0] - rect.width // 2, self.pos[1])
-            else:
-                rect = rendered.get_rect()
-                attr = self.anchor.replace("top", "topleft").replace("bottom", "bottomleft").replace("mid", "")
-                if attr:
-                    setattr(rect, attr, self.pos)
-                else:
-                    rect.topleft = self.pos
+        anchor = "midtop" if self.anchor == "topcenter" else self.anchor
+        if anchor in self._VALID_ANCHORS:
+            rect = rendered.get_rect(**{anchor: self.pos})
         else:
             rect = rendered.get_rect(topleft=self.pos)
-
         surface.blit(rendered, rect)

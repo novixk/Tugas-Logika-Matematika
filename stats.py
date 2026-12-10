@@ -22,14 +22,35 @@ from numpy.random import Generator
 # --------------------------------------------------------------------------- #
 def binom_pmf(n: int, k: int, p: float) -> float:
     """P(X = k) = C(n, k) * p^k * (1-p)^(n-k) for X ~ Binomial(n, p)."""
+    if n < 0:
+        raise ValueError(f"n must be non-negative, got {n}")
+    if not (0.0 <= p <= 1.0):
+        raise ValueError(f"p must be in [0, 1], got {p}")
     if k < 0 or k > n:
         return 0.0
-    return math.comb(n, k) * (p ** k) * ((1.0 - p) ** (n - k))
+    if p == 0.0:
+        return 1.0 if k == 0 else 0.0
+    if p == 1.0:
+        return 1.0 if k == n else 0.0
+    log_prob = (
+        math.lgamma(n + 1)
+        - math.lgamma(k + 1)
+        - math.lgamma(n - k + 1)
+        + k * math.log(p)
+        + (n - k) * math.log(1.0 - p)
+    )
+    return math.exp(log_prob)
 
 
 def binom_cdf(n: int, k: int, p: float) -> float:
     """P(X <= k) for X ~ Binomial(n, p)."""
-    return sum(binom_pmf(n, i, p) for i in range(k + 1))
+    if n < 0:
+        raise ValueError(f"n must be non-negative, got {n}")
+    if k < 0:
+        return 0.0
+    if k >= n:
+        return 1.0
+    return min(1.0, sum(binom_pmf(n, i, p) for i in range(k + 1)))
 
 
 # --------------------------------------------------------------------------- #
@@ -37,6 +58,8 @@ def binom_cdf(n: int, k: int, p: float) -> float:
 # --------------------------------------------------------------------------- #
 def normal_pdf(x: float, mu: float, sigma: float) -> float:
     """Gaussian density at x."""
+    if sigma <= 0.0:
+        raise ValueError(f"sigma must be positive, got {sigma}")
     return math.exp(-0.5 * ((x - mu) / sigma) ** 2) / (sigma * math.sqrt(2.0 * math.pi))
 
 
@@ -46,6 +69,8 @@ def normal_cdf(x: float, mu: float, sigma: float) -> float:
 
         Φ(z) = 0.5 * (1 + erf(z / sqrt(2)))
     """
+    if sigma <= 0.0:
+        raise ValueError(f"sigma must be positive, got {sigma}")
     z = (x - mu) / (sigma * math.sqrt(2.0))
     return 0.5 * (1.0 + math.erf(z))
 
@@ -61,7 +86,11 @@ def binomial_stats(n: int, p: float) -> Dict[str, object]:
     std = math.sqrt(var)
 
     pmf = [binom_pmf(n, k, p) for k in range(n + 1)]
-    cdf = [binom_cdf(n, k, p) for k in range(n + 1)]
+    cdf: List[float] = []
+    running = 0.0
+    for prob in pmf:
+        running += prob
+        cdf.append(min(1.0, running))
 
     if std > 0:
         xs = np.linspace(max(0.0, mean - 4 * std), min(n, mean + 4 * std), 200)
@@ -88,7 +117,7 @@ def binomial_stats(n: int, p: float) -> Dict[str, object]:
 class MonteCarloConfig:
     """Parameters for one Monte Carlo run."""
     total_rounds: int = 10_000
-    dealer_probs: np.ndarray = field(default_factory=lambda: np.array([1 / 3, 1 / 3, 1 / 3]))
+    dealer_probs: Optional[np.ndarray] = None    # None => uniform fair ball placement
     guesser_probs: Optional[np.ndarray] = None   # None => uniform random guesser
     batch_size: int = 500                        # rounds per step() call
     block_size: int = 25                         # rounds per histogram block
@@ -181,6 +210,14 @@ class MonteCarloRunner:
         self._partial_block = np.zeros(0, dtype=bool)
         self._is_done = False
 
+    def theoretical_win_rate(self) -> float:
+        """Expected win rate for the configured distributions (1/3 when uniform)."""
+        if self.config.dealer_probs is None or self.config.guesser_probs is None:
+            return 1.0 / 3.0
+        d = np.asarray(self.config.dealer_probs, dtype=float)
+        g = np.asarray(self.config.guesser_probs, dtype=float)
+        return float(np.dot(d / d.sum(), g / g.sum()))
+
     def theoretical_theory_line(self) -> float:
-        """The win rate a uniform guesser should converge to (1/3)."""
-        return 1.0 / 3.0
+        """Backward-compatible alias for theoretical_win_rate()."""
+        return self.theoretical_win_rate()
